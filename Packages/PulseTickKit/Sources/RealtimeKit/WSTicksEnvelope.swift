@@ -9,19 +9,19 @@
 import Foundation
 import Domain
 
-struct WSTicksEnvelope: Decodable, Sendable {
-    let type: String
-    let updates: [TickDTO]?
+public struct WSTicksEnvelope: Decodable, Sendable {
+    public let type: String
+    public let updates: [TickDTO]?
 }
 
-struct TickDTO: Decodable, Sendable {
+public struct TickDTO: Decodable, Sendable {
     let symbol: String
     let price: Double
     let ts: Int64 // ms
 }
 
 extension TickDTO {
-    func toDomain() -> Tick {
+    public func toDomain() -> Tick {
         Tick(
             symbol: symbol,
             price: price,

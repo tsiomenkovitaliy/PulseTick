@@ -1,14 +1,24 @@
-final class RemoteHistoryRepository: HistoryRepository {
+//
+//  RemoteHistoryRepository.swift
+//  PulseTickKit
+//
+//  Created by Vitalii Tsiomenko on 1/6/26.
+//
+import Domain
+import Foundation
+
+public final class RemoteHistoryRepository: HistoryRepository {
     private let api: APIClient
 
-    init(api: APIClient) {
+    public init(api: APIClient) {
         self.api = api
     }
 
-    func loadHistory(symbol: String) async throws -> [Candle] {
+    public func loadHistory(symbol: String) async throws -> [Candle] {
         struct Response: Decodable {
             let points: [Candle]
         }
+        
         let response: Response = try await api.request(
             "/history",
             method: .get,

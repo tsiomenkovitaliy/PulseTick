@@ -1,0 +1,22 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: pulsetick_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+app:
+    environment:
+      - INTRINIO_ACCESS_KEY=Ojg1NTVjNWI0NjkyMjUxOTJiYTFkOTY2ZWI2Y2VmOWJm
+      - INTRINIO_PROVIDER=iex
+
+volumes:
+  redisdata:
+    name: pulsetick_redisdata

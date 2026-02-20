@@ -6,6 +6,15 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		E733D36E2F0D2F8500F35207 /* AlamofireDynamic in Frameworks */ = {isa = PBXBuildFile; productRef = E733D36D2F0D2F8500F35207 /* AlamofireDynamic */; };
+		E7BFDCCB2F08623300AE4AD8 /* AuthKit in Frameworks */ = {isa = PBXBuildFile; productRef = E7BFDCCA2F08623300AE4AD8 /* AuthKit */; };
+		E7BFDCCD2F08623300AE4AD8 /* Domain in Frameworks */ = {isa = PBXBuildFile; productRef = E7BFDCCC2F08623300AE4AD8 /* Domain */; };
+		E7BFDCCF2F08623300AE4AD8 /* NetworkKit in Frameworks */ = {isa = PBXBuildFile; productRef = E7BFDCCE2F08623300AE4AD8 /* NetworkKit */; };
+		E7BFDCD12F08623300AE4AD8 /* RealtimeKit in Frameworks */ = {isa = PBXBuildFile; productRef = E7BFDCD02F08623300AE4AD8 /* RealtimeKit */; };
+		E7BFDCD32F08623300AE4AD8 /* StorageKit in Frameworks */ = {isa = PBXBuildFile; productRef = E7BFDCD22F08623300AE4AD8 /* StorageKit */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		E7BFDC8E2F0823AF00AE4AD8 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -52,6 +61,12 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E7BFDCCF2F08623300AE4AD8 /* NetworkKit in Frameworks */,
+				E733D36E2F0D2F8500F35207 /* AlamofireDynamic in Frameworks */,
+				E7BFDCCD2F08623300AE4AD8 /* Domain in Frameworks */,
+				E7BFDCD32F08623300AE4AD8 /* StorageKit in Frameworks */,
+				E7BFDCD12F08623300AE4AD8 /* RealtimeKit in Frameworks */,
+				E7BFDCCB2F08623300AE4AD8 /* AuthKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -112,6 +127,12 @@
 			);
 			name = PulseTick;
 			packageProductDependencies = (
+				E7BFDCCA2F08623300AE4AD8 /* AuthKit */,
+				E7BFDCCC2F08623300AE4AD8 /* Domain */,
+				E7BFDCCE2F08623300AE4AD8 /* NetworkKit */,
+				E7BFDCD02F08623300AE4AD8 /* RealtimeKit */,
+				E7BFDCD22F08623300AE4AD8 /* StorageKit */,
+				E733D36D2F0D2F8500F35207 /* AlamofireDynamic */,
 			);
 			productName = PulseTick;
 			productReference = E7BFDC7E2F0823AE00AE4AD8 /* PulseTick.app */;
@@ -195,6 +216,10 @@
 			);
 			mainGroup = E7BFDC752F0823AE00AE4AD8;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				E7BFDCC92F08623300AE4AD8 /* XCLocalSwiftPackageReference "../../Packages/PulseTickKit" */,
+				E733D36C2F0D2F8500F35207 /* XCRemoteSwiftPackageReference "Alamofire" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = E7BFDC7F2F0823AE00AE4AD8 /* Products */;
 			projectDirPath = "";
@@ -410,6 +435,10 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.coolPeople2.development.PulseTick;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -441,6 +470,10 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.coolPeople2.development.PulseTick;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -570,6 +603,52 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		E7BFDCC92F08623300AE4AD8 /* XCLocalSwiftPackageReference "../../Packages/PulseTickKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../../Packages/PulseTickKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		E733D36C2F0D2F8500F35207 /* XCRemoteSwiftPackageReference "Alamofire" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/Alamofire/Alamofire";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 5.11.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		E733D36D2F0D2F8500F35207 /* AlamofireDynamic */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E733D36C2F0D2F8500F35207 /* XCRemoteSwiftPackageReference "Alamofire" */;
+			productName = AlamofireDynamic;
+		};
+		E7BFDCCA2F08623300AE4AD8 /* AuthKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AuthKit;
+		};
+		E7BFDCCC2F08623300AE4AD8 /* Domain */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = Domain;
+		};
+		E7BFDCCE2F08623300AE4AD8 /* NetworkKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = NetworkKit;
+		};
+		E7BFDCD02F08623300AE4AD8 /* RealtimeKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RealtimeKit;
+		};
+		E7BFDCD22F08623300AE4AD8 /* StorageKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = StorageKit;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = E7BFDC762F0823AE00AE4AD8 /* Project object */;
 }

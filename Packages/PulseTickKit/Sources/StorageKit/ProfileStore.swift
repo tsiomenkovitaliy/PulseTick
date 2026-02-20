@@ -1,3 +1,11 @@
+//
+//  ProfileStore.swift
+//  PulseTickKit
+//
+//  Created by Vitalii Tsiomenko on 1/2/26.
+//
+
+
 import Foundation
 import Domain
 

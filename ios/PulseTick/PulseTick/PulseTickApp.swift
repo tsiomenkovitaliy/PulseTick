@@ -1,32 +1,12 @@
-//
-//  PulseTickApp.swift
-//  PulseTick
-//
-//  Created by Vitalii Tsiomenko on 1/2/26.
-//
-
 import SwiftUI
-import SwiftData
 
 @main
 struct PulseTickApp: App {
-    var sharedModelContainer: ModelContainer = {
-        let schema = Schema([
-            Item.self,
-        ])
-        let modelConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
-
-        do {
-            return try ModelContainer(for: schema, configurations: [modelConfiguration])
-        } catch {
-            fatalError("Could not create ModelContainer: \(error)")
-        }
-    }()
+    @State private var container = AppContainer(env: .simulator)
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(vm: container.makeDemoViewModel())
         }
-        .modelContainer(sharedModelContainer)
     }
 }

@@ -1,61 +1,55 @@
-//
-//  ContentView.swift
-//  PulseTick
-//
-//  Created by Vitalii Tsiomenko on 1/2/26.
-//
-
 import SwiftUI
-import SwiftData
+import Observation
 
 struct ContentView: View {
-    @Environment(\.modelContext) private var modelContext
-    @Query private var items: [Item]
+    @Bindable var vm: MarketViewModel
+
+    init(vm: MarketViewModel) {
+        self._vm = Bindable(vm)
+    }
 
     var body: some View {
-        NavigationSplitView {
-            List {
-                ForEach(items) { item in
-                    NavigationLink {
-                        Text("Item at \(item.timestamp, format: Date.FormatStyle(date: .numeric, time: .standard))")
-                    } label: {
-                        Text(item.timestamp, format: Date.FormatStyle(date: .numeric, time: .standard))
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("User: \(vm.userName)")
+                    Spacer()
+                    Text("WS: \(vm.wsState)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                // поля для ввода username/password
+                TextField("Username", text: $vm.username)
+                    .textFieldStyle(.roundedBorder)
+                SecureField("Password", text: $vm.password)
+                    .textFieldStyle(.roundedBorder)
+
+                HStack(spacing: 10) {
+                    Button("Login")     { vm.login() }
+                    Button("Connect WS") { vm.connectWS() }
+                    Button("Disconnect") { vm.disconnectWS() }
+                }
+                .buttonStyle(.bordered)
+
+                // график свечей
+                CandlesChartView(candles: vm.candles)
+                    .frame(height: 260)
+
+                Divider()
+
+                // лог
+                List {
+                    ForEach(Array(vm.log.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.caption)
+                            .textSelection(.enabled)
                     }
                 }
-                .onDelete(perform: deleteItems)
             }
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    EditButton()
-                }
-                ToolbarItem {
-                    Button(action: addItem) {
-                        Label("Add Item", systemImage: "plus")
-                    }
-                }
-            }
-        } detail: {
-            Text("Select an item")
+            .padding()
+            .navigationTitle("PulseTick")
         }
+        .onDisappear { vm.shutdown() }
     }
-
-    private func addItem() {
-        withAnimation {
-            let newItem = Item(timestamp: Date())
-            modelContext.insert(newItem)
-        }
-    }
-
-    private func deleteItems(offsets: IndexSet) {
-        withAnimation {
-            for index in offsets {
-                modelContext.delete(items[index])
-            }
-        }
-    }
-}
-
-#Preview {
-    ContentView()
-        .modelContainer(for: Item.self, inMemory: true)
 }
