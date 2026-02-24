@@ -4,9 +4,10 @@ import Domain
 import RealtimeKit
 import AuthKit
 
+
 struct CandleDTO: Decodable {
-    let id: String      // "2026-01-06T18:03:00.000Z"
-    let start: String   // "2026-01-06T18:03:00.000Z"
+    let id: Date
+    let start: Date
     let open: Double
     let high: Double
     let low: Double
@@ -15,10 +16,9 @@ struct CandleDTO: Decodable {
 
 // Маппинг в доменную модель Candle
 extension CandleDTO {
-    func toDomain(iso: ISO8601DateFormatter) -> Candle? {
-        guard let startDate = iso.date(from: start) ?? iso.date(from: id) else { return nil }
+    func toDomain(iso: ISO8601DateFormatter) -> Candle {
         return Candle(
-            Int64(startDate.timeIntervalSince1970 * 1000),
+            Int64(start.timeIntervalSince1970 * 1000),
             open,
             high,
             low,
@@ -34,8 +34,21 @@ final class MarketViewModel {
     var wsState: String = RealtimeClient.State.disconnected.rawValue
     var userName: String = "-"
 
+    /// Доступные пары для переключения в UI.
+    /// Сервер уже шлёт тики батчем по этим символам, а мы просто фильтруем по `selectedSymbol`.
+    var availableSymbols: [String] = ["EURUSD", "BTCUSD"]
+
+    /// Текущая выбранная пара.
     var selectedSymbol: String = "EURUSD"
+
+    /// Свечи для выбранной пары (данные для графика).
     var candles: [Candle] = []
+
+    /// Диагностика: сколько раз обновлялся UI
+    var uiUpdateCount: Int = 0
+
+    /// Диагностика: время последнего UI-апдейта
+    @ObservationIgnored private var lastUIUpdateTime: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
 
     // данные для ввода пользователем
     var username: String = "emilys"
@@ -44,13 +57,16 @@ final class MarketViewModel {
     @ObservationIgnored private let auth: AuthCoordinator
     @ObservationIgnored private let realtime: RealtimeClient
     @ObservationIgnored private let historyRepository: HistoryRepository
+    @ObservationIgnored private let ticksRepository: TicksRepository
     @ObservationIgnored private let aggregator = CandleAggregator(timeframe: .seconds(10), maxCandles: 200)
     @ObservationIgnored private var eventsTask: Task<Void, Never>?
+    @ObservationIgnored private var ticksTask: Task<Void, Never>?
 
-    init(historyRepository: HistoryRepository, auth: AuthCoordinator, realtime: RealtimeClient) {
+    init(historyRepository: HistoryRepository, auth: AuthCoordinator, realtime: RealtimeClient, ticksRepository: TicksRepository) {
         self.historyRepository = historyRepository
         self.auth = auth
         self.realtime = realtime
+        self.ticksRepository = ticksRepository
 
         self.eventsTask = Task { [weak self] in
             guard let self else { return }
@@ -60,8 +76,9 @@ final class MarketViewModel {
                     self.wsState = s.rawValue
                 case .log(let text):
                     self.appendLog(text)
-                case .ticks(let text):
-                    await self.handleTicks(text)
+                case .message:
+                    // Сырые WS-сообщения обрабатываются не в VM, а в репозиториях (TicksRepository).
+                    break
                 }
             }
         }
@@ -95,7 +112,15 @@ final class MarketViewModel {
                 // сразу подтянуть историю:
                 await loadHistory()
                 appendLog("WS connect…")
-                realtime.connect()
+                
+                // Запускаем репозиторий тиков (он сам вызовет realtime.connect())
+                ticksTask?.cancel()
+                ticksTask = Task { [weak self] in
+                    guard let self else { return }
+                    for await tick in self.ticksRepository.start() {
+                        await self.handleTick(tick)
+                    }
+                }
             } catch {
                 appendLog("Connect WS error: \(error.localizedDescription)")
             }
@@ -106,8 +131,10 @@ final class MarketViewModel {
         do {
             let history = try await historyRepository.loadHistory(
                 symbol: selectedSymbol)
+            await aggregator.seed(symbol: selectedSymbol, candles: history)
             await MainActor.run {
                 self.candles = history
+                self.registerUIUpdate(source: "History")
             }
         } catch {
             await MainActor.run {
@@ -117,25 +144,50 @@ final class MarketViewModel {
     }
 
     func disconnectWS() {
-        realtime.disconnect()
-        appendLog("WS disconnect")
+        Task {
+            await ticksRepository.stop()
+            appendLog("WS disconnect")
+        }
     }
 
-    private func handleTicks(_ text: String) async {
-        guard let data = text.data(using: .utf8) else { return }
-        do {
-            let msg = try JSONDecoder().decode(WSTicksEnvelope.self, from: data)
-            guard msg.type == "ticks", let updates = msg.updates else { return }
-            for dto in updates {
-                let tick = dto.toDomain()
-                let updated = await aggregator.ingest(tick)
-                if tick.symbol == selectedSymbol {
-                    self.candles = updated
-                }
-            }
-        } catch {
-            appendLog("decode ticks error: \(error.localizedDescription)")
+    /// Переключение пары в UI.
+    ///
+    /// Важно: WS уже подписан на несколько пар (server отправляет их батчем),
+    /// поэтому нам нужно только: подтянуть историю для новой пары и обновить график.
+    func selectSymbol(_ symbol: String) {
+        guard availableSymbols.contains(symbol) else {
+            appendLog("Unknown symbol: \(symbol)")
+            return
         }
+        guard symbol != selectedSymbol else { return }
+
+        selectedSymbol = symbol
+        appendLog("Selected symbol: \(symbol)")
+
+        Task { [weak self] in
+            guard let self else { return }
+            await self.loadHistory()
+        }
+    }
+
+    private func handleTick(_ tick: Tick) async {
+        let updated = await aggregator.ingest(tick)
+        if tick.symbol == selectedSymbol {
+            self.candles = updated
+            self.registerUIUpdate(source: "Tick")
+        }
+    }
+
+    /// Продвинутая диагностика UI-апдейтов
+    private func registerUIUpdate(source: String) {
+        uiUpdateCount += 1
+
+        let now = CFAbsoluteTimeGetCurrent()
+        let delta = now - lastUIUpdateTime
+        lastUIUpdateTime = now
+
+        let deltaString = String(format: "%.3f", delta)
+        print("🔄 UI Update #\(uiUpdateCount) | Δ: \(deltaString)s | Source: \(source) | Candles: \(candles.count)")
     }
 
     private func appendLog(_ text: String) {
@@ -149,7 +201,10 @@ final class MarketViewModel {
     func shutdown() {
         eventsTask?.cancel()
         eventsTask = nil
-        realtime.disconnect()
+        ticksTask?.cancel()
+        ticksTask = nil
+        Task {
+            await ticksRepository.stop()
+        }
     }
 }
-

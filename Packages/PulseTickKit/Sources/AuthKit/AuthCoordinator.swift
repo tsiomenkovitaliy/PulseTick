@@ -34,22 +34,7 @@ public actor AuthCoordinator {
         public let username: String
     }
 
-    public struct Tokens: Sendable, Equatable {
-        public let accessToken: String
-        public let refreshToken: String
-        public let expiresAt: Date
-
-        public init(accessToken: String, refreshToken: String, expiresAt: Date) {
-            self.accessToken = accessToken
-            self.refreshToken = refreshToken
-            self.expiresAt = expiresAt
-        }
-
-        /// Обновляем заранее, чтобы избежать гонок на границе истечения
-        public var isExpiredSoon: Bool {
-            Date() >= expiresAt.addingTimeInterval(-5)
-        }
-    }
+    public typealias Tokens = AuthTokens
 
     // MARK: - Private DTO
 
@@ -78,6 +63,7 @@ public actor AuthCoordinator {
     // MARK: - State
 
     private let baseURL: URL
+    private let tokenStore: TokenStore
     private var tokens: Tokens?
 
     /// Если refresh уже идёт — все ожидают один и тот же Task
@@ -100,8 +86,10 @@ public actor AuthCoordinator {
 
     // MARK: - Init
 
-    public init(baseURL: URL) {
+    public init(baseURL: URL, tokenStore: TokenStore) {
         self.baseURL = baseURL
+        self.tokenStore = tokenStore
+        self.tokens = tokenStore.read()
     }
 
     // MARK: - Public API
@@ -150,6 +138,7 @@ public actor AuthCoordinator {
         )
 
         self.tokens = newTokens
+        try? tokenStore.save(newTokens)
         return dto.user
     }
 
@@ -158,6 +147,7 @@ public actor AuthCoordinator {
         tokens = nil
         refreshTask?.cancel()
         refreshTask = nil
+        try? tokenStore.clear()
     }
 
     /// Возвращает валидный access token.
@@ -177,7 +167,58 @@ public actor AuthCoordinator {
         }
 
         // Снимем snapshot refreshToken, чтобы не тащить current внутрь Task
-        let refreshTokenSnapshot = current.refreshToken
+        let task = makeRefreshTask(refreshToken: current.refreshToken)
+        return try await completeRefresh(with: task)
+    }
+
+    /// Принудительный refresh после 401 от сервера, даже если expiresAt ещё не наступил.
+    /// Используется клиентами, которые сами видят 401 (например, APIClient).
+    public func refreshAccessTokenAfterUnauthorized() async throws -> String {
+        guard let current = tokens else { throw AuthError.notLoggedIn }
+
+        if let task = refreshTask {
+            let refreshed = try await task.value
+            return refreshed.accessToken
+        }
+
+        let task = makeRefreshTask(refreshToken: current.refreshToken)
+        return try await completeRefresh(with: task)
+    }
+
+    /// Пример защищённого запроса (для демо): /auth/me
+    /// Здесь добавлен retry на 401 (на случай, если сервер инвалидировал токен раньше expiresAt).
+    public func fetchMe() async throws -> UserDTO {
+        return try await authorizedRequest(
+            path: "/auth/me",
+            method: "GET",
+            body: Optional<Data>.none,
+            decode: UserDTO.self
+        )
+    }
+
+    // MARK: - Private (authorized request with 401 retry)
+
+    private func authorizedRequest<T: Decodable & Sendable>(
+        path: String,
+        method: String, 
+        body: Data?,
+        decode: T.Type
+    ) async throws -> T {
+
+        // 1) Первый запрос с текущим токеном
+        do {
+            let token = try await validAccessToken()
+            return try await perform(path: path, method: method, token: token, body: body, decode: decode)
+        } catch AuthError.unauthorized {
+            // 2) На 401: принудительно делаем refresh, даже если expiresAt ещё не наступил.
+            let token = try await refreshAccessTokenAfterUnauthorized()
+            return try await perform(path: path, method: method, token: token, body: body, decode: decode)
+        }
+    }
+
+    // MARK: - Refresh helpers
+
+    private func makeRefreshTask(refreshToken: String) -> Task<Tokens, Swift.Error> {
         let url = baseURL.appendingPathComponent("/auth/refresh")
 
         let task = Task<Tokens, Swift.Error> {
@@ -186,7 +227,7 @@ public actor AuthCoordinator {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
             do {
-                req.httpBody = try Self.encoder.encode(RefreshRequest(refreshToken: refreshTokenSnapshot))
+                req.httpBody = try Self.encoder.encode(RefreshRequest(refreshToken: refreshToken))
             } catch {
                 throw AuthError.encodingFailed
             }
@@ -212,6 +253,10 @@ public actor AuthCoordinator {
             )
         }
 
+        return task
+    }
+
+    private func completeRefresh(with task: Task<Tokens, Swift.Error>) async throws -> String {
         refreshTask = task
         refreshCount += 1
 
@@ -219,45 +264,14 @@ public actor AuthCoordinator {
             let refreshed = try await task.value
             tokens = refreshed
             refreshTask = nil
+            try? tokenStore.save(refreshed)
             return refreshed.accessToken
         } catch {
             // refresh не удался — чистим состояние, чтобы приложение могло корректно перелогиниться
             refreshTask = nil
             tokens = nil
+            try? tokenStore.clear()
             throw error
-        }
-    }
-
-    /// Пример защищённого запроса (для демо): /auth/me
-    /// Здесь добавлен retry на 401 (на случай, если сервер инвалидировал токен раньше expiresAt).
-    public func fetchMe() async throws -> UserDTO {
-        return try await authorizedRequest(
-            path: "/auth/me",
-            method: "GET",
-            body: Optional<Data>.none,
-            decode: UserDTO.self
-        )
-    }
-
-    // MARK: - Private (authorized request with 401 retry)
-
-    private func authorizedRequest<T: Decodable & Sendable>(
-        path: String,
-        method: String,
-        body: Data?,
-        decode: T.Type
-    ) async throws -> T {
-
-        // 1) Первый запрос с текущим токеном
-        do {
-            let token = try await validAccessToken()
-            return try await perform(path: path, method: method, token: token, body: body, decode: decode)
-        } catch AuthError.unauthorized {
-            // 2) На 401: принудительно сбрасываем expiresAt так, чтобы validAccessToken сделал refresh
-            // (в минимальном варианте — просто дергаем validAccessToken повторно; если токен реально протух/инвалидирован,
-            // refresh выполнится и вернёт новый).
-            let token = try await validAccessToken()
-            return try await perform(path: path, method: method, token: token, body: body, decode: decode)
         }
     }
 

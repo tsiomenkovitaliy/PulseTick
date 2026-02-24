@@ -1,3 +1,11 @@
+//
+//  ChartViewport.swift
+//  PulseTick
+//
+//  Created by Vitalii Tsiomenko on 2/21/26.
+//
+
+
 import SwiftUI
 import Domain
 

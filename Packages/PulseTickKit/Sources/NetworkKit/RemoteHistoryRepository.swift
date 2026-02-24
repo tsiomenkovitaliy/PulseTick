@@ -16,7 +16,7 @@ public final class RemoteHistoryRepository: HistoryRepository {
 
     public func loadHistory(symbol: String) async throws -> [Candle] {
         struct Response: Decodable {
-            let points: [Candle]
+            let points: [Candle]    
         }
         
         let response: Response = try await api.request(

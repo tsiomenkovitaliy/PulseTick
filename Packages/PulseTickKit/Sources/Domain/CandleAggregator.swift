@@ -33,6 +33,40 @@ public actor CandleAggregator {
         self.maxCandles = maxCandles
     }
 
+    /// Засеиваем агрегатор историей.
+    /// Нужно вызывать после загрузки /history, иначе первый тик перезатрёт `candles` только «свежими» свечами.
+    ///
+    /// - Important: candles должны быть уже в нужном timeframe (например 1m) и отсортированы по start.
+    public func seed(symbol: String, candles: [Candle]) {
+        guard !candles.isEmpty else {
+            series[symbol] = []
+            return
+        }
+
+        // На всякий случай сортируем и убираем дубликаты по start.
+        let sorted = candles.sorted { $0.start < $1.start }
+        var dedup: [Candle] = []
+        dedup.reserveCapacity(sorted.count)
+
+        var lastStart: Date?
+        for c in sorted {
+            if lastStart == c.start {
+                // Если дубликаты — оставляем более «свежую» (последнюю) версию.
+                dedup[dedup.count - 1] = c
+            } else {
+                dedup.append(c)
+                lastStart = c.start
+            }
+        }
+
+        // Обрезаем по maxCandles (как и в ingest)
+        if dedup.count > maxCandles {
+            series[symbol] = Array(dedup.suffix(maxCandles))
+        } else {
+            series[symbol] = dedup
+        }
+    }
+
     public func ingest(_ tick: Tick) -> [Candle] {
         let bucketStart = bucketStartDate(for: tick.time)
 

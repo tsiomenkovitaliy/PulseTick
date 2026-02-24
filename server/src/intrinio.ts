@@ -7,31 +7,63 @@ const INTRINIO_MAX_RETRY = Number(process.env.INTRINIO_MAX_RETRY ?? "10");
 
 console.log("🔑 INTRINIO_KEY:", INTRINIO_KEY || "NOT SET (using mock)");
 
+
 export type Tick = { symbol: string; price: number; ts: number };
+
+export type CandlePoint = {
+  id: string;      // ISO start
+  start: string;   // ISO start
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+};
+
+const TF_MS = Number(process.env.HISTORY_TIMEFRAME_MS ?? "60000"); // 1m
+const HISTORY_LIMIT = Number(process.env.HISTORY_LIMIT ?? "300");
+
+function floorToTf(ts: number, tfMs: number) {
+  return Math.floor(ts / tfMs) * tfMs;
+}
+
+function iso(ts: number) {
+  return new Date(ts).toISOString();
+}
 
 class RealtimeService extends EventEmitter {
   private subscribed = new Set<string>();
   private mockInterval?: NodeJS.Timeout;
   private client: any | null = null;
 
+  // История свечей по символу (всегда доступна)
+  private history = new Map<string, CandlePoint[]>();
+
+  // Буфер тиков для батчинга (для WS сообщений типа {type:"ticks", updates:[...]})
+  private tickBuffer = new Map<string, Tick>();
+  private flushTimer?: NodeJS.Timeout;
+
   constructor() {
     super();
-    // if (INTRINIO_KEY) {
+    if (INTRINIO_KEY) {
       this.initClient();
-    // } else {
-    //   this.startMock();
-    // }
+    } else {
+      console.warn("No INTRINIO_KEY provided. Starting mock realtime service.");
+      this.startMock();
+    }
   }
 
   private async initClient() {
     // quick DNS check: if realtime.intrinio.com doesn't resolve, skip attempting real client
-    // try {
-    //   await dns.lookup("realtime.intrinio.com");
-    // } catch (dnsErr) {
-    //   console.error("Intrinio host not resolvable, using mock service:", dnsErr && (dnsErr.message || dnsErr));
-    //   this.startMock();
-    //   return;
-    // }
+    try {
+      await dns.lookup("realtime.intrinio.com");
+    } catch (dnsErr: any) {
+      console.error(
+        "Intrinio host not resolvable, using mock service:",
+        dnsErr?.message || dnsErr
+      );
+      this.startMock();
+      return;
+    }
     try {
       const mod = await import("intrinio-realtime");
       const RealtimeClient = mod.default || mod.RealtimeClient;
@@ -84,6 +116,8 @@ class RealtimeService extends EventEmitter {
 
   async join(symbol: string) {
     this.subscribed.add(symbol);
+    // чтобы /history всегда был доступен сразу после подписки
+    this.ensureHistory(symbol);
     if (this.client && typeof this.client.join === "function") {
       try {
         this.client.join(symbol);
@@ -112,7 +146,8 @@ class RealtimeService extends EventEmitter {
       const ts = trade && (trade.timestamp || Date.now());
       if (sym && price != null) {
         const tick: Tick = { symbol: String(sym), price: Number(price), ts: Number(ts) };
-        this.emit("tick", tick);
+        this.ingestTickToHistory(tick);
+        this.bufferTick(tick);
       }
     } catch (err) {
       this.emit("error", err);
@@ -134,7 +169,8 @@ class RealtimeService extends EventEmitter {
       const ts = q && (q.timestamp || Date.now());
       if (sym && price != null) {
         const tick: Tick = { symbol: String(sym), price: Number(price), ts: Number(ts) };
-        this.emit("tick", tick);
+        this.ingestTickToHistory(tick);
+        this.bufferTick(tick);
       }
     } catch (err) {
       this.emit("error", err);
@@ -150,13 +186,16 @@ class RealtimeService extends EventEmitter {
 
     // Default to these symbols if none subscribed yet
     const defaultSymbols = ["EURUSD", "BTCUSD"];
+    // Подготовим историю заранее, чтобы /history работал сразу
+    for (const s of defaultSymbols) this.ensureHistory(s);
 
     this.mockInterval = setInterval(() => {
       const now = Date.now();
       const symbolsToEmit = this.subscribed.size > 0 ? Array.from(this.subscribed) : defaultSymbols;
       for (const sym of symbolsToEmit) {
         const tick: Tick = { symbol: sym, price: mockPrice(sym), ts: now };
-        this.emit("tick", tick);
+        this.ingestTickToHistory(tick);
+        this.bufferTick(tick);
       }
     }, 1000);
     
@@ -165,6 +204,124 @@ class RealtimeService extends EventEmitter {
 
   stopMock() {
     if (this.mockInterval) clearInterval(this.mockInterval);
+    if (this.flushTimer) {
+      clearInterval(this.flushTimer);
+      this.flushTimer = undefined;
+    }
+  }
+
+  /**
+   * Гарантирует, что по символу уже есть история свечей.
+   * Если символ новый — генерируем стартовую историю как random-walk.
+   */
+  private ensureHistory(symbol: string) {
+    if (this.history.has(symbol)) return;
+
+    const now = Date.now();
+    const end = floorToTf(now, TF_MS);
+    const points: CandlePoint[] = [];
+
+    // База для разных инструментов
+    const base = symbol === "BTCUSD" ? 43000 : 1.08;
+    const noiseAmp = symbol === "BTCUSD" ? 120 : 0.0015;
+
+    // Генерим HISTORY_LIMIT свечей назад
+    let lastClose = base;
+    for (let i = HISTORY_LIMIT - 1; i >= 0; i--) {
+      const startTs = end - i * TF_MS;
+      const open = lastClose;
+      const delta = (Math.random() - 0.5) * noiseAmp;
+      const close = +(open + delta);
+      const high = +Math.max(open, close) + Math.abs((Math.random() - 0.5) * noiseAmp * 0.6);
+      const low = +Math.min(open, close) - Math.abs((Math.random() - 0.5) * noiseAmp * 0.6);
+
+      const startISO = iso(startTs);
+      points.push({
+        id: startISO,
+        start: startISO,
+        open: +open.toFixed(symbol === "BTCUSD" ? 2 : 5),
+        high: +high.toFixed(symbol === "BTCUSD" ? 2 : 5),
+        low: +low.toFixed(symbol === "BTCUSD" ? 2 : 5),
+        close: +close.toFixed(symbol === "BTCUSD" ? 2 : 5)
+      });
+
+      lastClose = close;
+    }
+
+    this.history.set(symbol, points);
+  }
+
+  /**
+   * Обновляет in-memory свечи на основе тика.
+   */
+  private ingestTickToHistory(tick: Tick) {
+    this.ensureHistory(tick.symbol);
+    const arr = this.history.get(tick.symbol)!;
+
+    const bucketStart = floorToTf(tick.ts, TF_MS);
+    const bucketISO = iso(bucketStart);
+
+    const last = arr[arr.length - 1];
+
+    // Если тик попал в ту же минуту — обновляем последнюю свечу
+    if (last && last.start === bucketISO) {
+      last.high = Math.max(last.high, tick.price);
+      last.low = Math.min(last.low, tick.price);
+      last.close = tick.price;
+      return;
+    }
+
+    // Если тик в новой минуте — добавляем новую свечу
+    const prevClose = last ? last.close : tick.price;
+    const point: CandlePoint = {
+      id: bucketISO,
+      start: bucketISO,
+      open: prevClose,
+      high: tick.price,
+      low: tick.price,
+      close: tick.price
+    };
+
+    arr.push(point);
+
+    // Обрезаем историю
+    if (arr.length > HISTORY_LIMIT) {
+      this.history.set(tick.symbol, arr.slice(arr.length - HISTORY_LIMIT));
+    }
+  }
+
+  /**
+   * Батчинг: складываем последний тик по символу и периодически флашим одним событием.
+   */
+  private bufferTick(tick: Tick) {
+    this.tickBuffer.set(tick.symbol, tick);
+    if (!this.flushTimer) {
+      const flushEveryMs = Number(process.env.WS_BATCH_MS ?? "200");
+      this.flushTimer = setInterval(() => this.flushTicks(), flushEveryMs);
+    }
+  }
+
+  private flushTicks() {
+    if (this.tickBuffer.size === 0) return;
+    const updates = Array.from(this.tickBuffer.values());
+    this.tickBuffer.clear();
+
+    // Совместимость: оставляем старое событие tick (по одному) если кто-то слушает.
+    for (const t of updates) {
+      this.emit("tick", t);
+    }
+
+    // Новое: батч-событие, чтобы сервер мог отправлять всем клиентам сразу массив updates.
+    this.emit("ticks", updates);
+  }
+
+  /**
+   * Возвращает историю свечей для REST /history.
+   */
+  public getHistory(symbol: string, limit = HISTORY_LIMIT): CandlePoint[] {
+    this.ensureHistory(symbol);
+    const arr = this.history.get(symbol) ?? [];
+    return arr.slice(Math.max(0, arr.length - limit));
   }
 }
 

@@ -13,6 +13,24 @@ public final class APIClient {
     private let baseURL: URL
     private let auth: AuthCoordinator
     private let session: Session
+    /// Единый декодер для всего API.
+    /// Сервер отдаёт даты как ISO8601 строки (часто с миллисекундами: ...".000Z").
+    private let decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+
+        decoder.dateDecodingStrategy = .custom { d in
+            let c = try d.singleValueContainer()
+            let s = try c.decode(String.self)
+            if let date = iso.date(from: s) {
+                return date
+            }
+            throw DecodingError.dataCorruptedError(in: c, debugDescription: "Invalid ISO8601 date: \(s)")
+        }
+
+        return decoder
+    }()
 
     public init(baseURL: URL, auth: AuthCoordinator) {
         self.baseURL = baseURL
@@ -37,27 +55,15 @@ public final class APIClient {
         let resolvedEncoding: ParameterEncoding = encoding ?? (method == .get ? URLEncoding.default : JSONEncoding.default)
 
         do {
-            let dataTask = session.request(
-                url,
+            let data = try await performRequest(
+                url: url,
                 method: method,
                 parameters: parameters,
                 encoding: resolvedEncoding,
-                headers: headers
+                headers: headers,
+                logPrefix: "API"
             )
-            .responseString(completionHandler: { string in
-                print(String(data: string.data ?? Data(), encoding: .utf8))
-            })
-            .validate(statusCode: 200..<300)
-            .serializingData()
-
-            let data = try await dataTask.value
-
-            // Log response
-            let body = String(data: data, encoding: .utf8) ?? "<non-utf8 data>"
-            print("✅ API Response: \(method.rawValue) \(url.absoluteString)\nBody:\n\(body)")
-
-            // Decode
-            return try JSONDecoder().decode(T.self, from: data)
+            return try decoder.decode(T.self, from: data)
         } catch {
             // Log error response if possible
             if let afErr = error.asAFError {
@@ -66,31 +72,51 @@ public final class APIClient {
                 print("❌ API Error: \(method.rawValue) \(url.absoluteString)\nError: \(error)")
             }
 
-            // если 401 — пробуем refresh
+            // если 401 — пробуем refresh через AuthCoordinator (единая точка правды по токенам)
             if let afErr = error.asAFError, afErr.responseCode == 401, requiresAuth {
-                let newToken = try await auth.validAccessToken()
+                let newToken = try await auth.refreshAccessTokenAfterUnauthorized()
                 headers.update(.authorization(bearerToken: newToken))
 
                 print("🔁 Retrying with refreshed token: \(method.rawValue) \(url.absoluteString)")
 
-                let retryTask = session.request(
-                    url,
+                let retryData = try await performRequest(
+                    url: url,
                     method: method,
                     parameters: parameters,
                     encoding: resolvedEncoding,
-                    headers: headers
+                    headers: headers,
+                    logPrefix: "API (retry)"
                 )
-                .validate(statusCode: 200..<300)
-                .serializingData()
-
-                let retryData = try await retryTask.value
-                let retryBody = String(data: retryData, encoding: .utf8) ?? "<non-utf8 data>"
-                print("✅ API Response (retry): \(method.rawValue) \(url.absoluteString)\nBody:\n\(retryBody)")
-
-                return try JSONDecoder().decode(T.self, from: retryData)
+                return try decoder.decode(T.self, from: retryData)
             }
             throw error
         }
+    }
+
+    // MARK: - Internal helpers
+
+    private func performRequest(
+        url: URL,
+        method: HTTPMethod,
+        parameters: Parameters?,
+        encoding: ParameterEncoding,
+        headers: HTTPHeaders,
+        logPrefix: String
+    ) async throws -> Data {
+        let task = session.request(
+            url,
+            method: method,
+            parameters: parameters,
+            encoding: encoding,
+            headers: headers
+        )
+        .validate(statusCode: 200..<300)
+        .serializingData()
+
+        let data = try await task.value
+        let body = String(data: data, encoding: .utf8) ?? "<non-utf8 data>"
+        print("✅ \(logPrefix) Response: \(method.rawValue) \(url.absoluteString)\nBody:\n\(body)")
+        return data
     }
 }
 
