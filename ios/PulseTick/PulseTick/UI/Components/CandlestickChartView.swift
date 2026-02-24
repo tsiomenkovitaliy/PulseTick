@@ -10,7 +10,7 @@ import SwiftUI
 import Charts
 import Domain
 
-struct CandlesChartView: View {
+struct CandlestickChartView: View {
     let candles: [Candle]
 
     var body: some View {
