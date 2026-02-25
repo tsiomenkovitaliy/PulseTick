@@ -33,11 +33,6 @@ struct ContentView: View {
                     )
 
                     MarketChartPanel(candles: vm.candles)
-
-                    ActivityPanel(
-                        logLines: vm.log,
-                        onDisconnect: vm.disconnectWS
-                    )
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -211,40 +206,5 @@ private struct MarketChartPanel: View {
                         .fill(Color.white.opacity(0.02))
                 )
         }
-    }
-}
-
-private struct ActivityPanel: View {
-    let logLines: [String]
-    let onDisconnect: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Activity")
-                    .font(.subheadline.bold())
-                    .foregroundStyle(.white)
-                Spacer()
-                Button(role: .none) {
-                    onDisconnect()
-                } label: {
-                    Text("Disconnect")
-                        .font(.caption)
-                }
-                .buttonStyle(.bordered)
-            }
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(logLines.enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.caption2)
-                            .foregroundStyle(.gray)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-            }
-        }
-        .frame(maxHeight: 160)
     }
 }

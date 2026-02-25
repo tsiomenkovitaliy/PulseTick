@@ -1,0 +1,2 @@
+declare module "intrinio-realtime";
+

@@ -18,6 +18,10 @@ public struct TickDTO: Decodable, Sendable {
     let symbol: String
     let price: Double
     let ts: Int64 // ms
+    let open: Double?
+    let high: Double?
+    let low: Double?
+    let close: Double?
 }
 
 extension TickDTO {

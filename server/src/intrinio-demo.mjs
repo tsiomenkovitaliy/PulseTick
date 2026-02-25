@@ -2,13 +2,13 @@ import dotenv from "dotenv";
 dotenv.config();
 
 const mod = await import("intrinio-realtime");
-const Client = mod.RealtimeClient || mod.default || mod;
+const Client = mod.RealtimeClient ?? mod.default?.RealtimeClient;
 
-const username = process.env.INTRINIO_USERNAME || "";
 const accessKey = process.env.INTRINIO_ACCESS_KEY || "";
 
 const config = {
-  provider: "IEX", // IEX, REALTIME, DELAYED_SIP, etc.
+  provider: "IEX", // IEX, REALTIME, DELAYED_SIP, NASDAQ_BASIC, CBOE_ONE, EQUITIES_EDGE
+  isPublicKey: false,
   tradesOnly: false,
   delayed: false,
 };
@@ -44,7 +44,7 @@ function onQuote(quote) {
   } else quotes.set(key, 1);
 }
 
-const client = new Client(username, accessKey, onTrade, onQuote, config);
+const client = new Client(accessKey, onTrade, onQuote, config);
 await client.join("AAPL", false); // use $lobby for firehose
 
 setInterval(() => {

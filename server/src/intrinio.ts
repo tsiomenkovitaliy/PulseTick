@@ -1,11 +1,5 @@
 import EventEmitter from "events";
-import { promises as dns } from "dns";
-
-const INTRINIO_KEY = process.env.INTRINIO_ACCESS_KEY;
-const INTRINIO_PROVIDER = process.env.INTRINIO_PROVIDER ?? "iex";
-const INTRINIO_MAX_RETRY = Number(process.env.INTRINIO_MAX_RETRY ?? "10");
-
-console.log("🔑 INTRINIO_KEY:", INTRINIO_KEY || "NOT SET (using mock)");
+import WebSocket from "ws";
 
 
 export type Tick = { symbol: string; price: number; ts: number };
@@ -21,6 +15,10 @@ export type CandlePoint = {
 
 const TF_MS = Number(process.env.HISTORY_TIMEFRAME_MS ?? "60000"); // 1m
 const HISTORY_LIMIT = Number(process.env.HISTORY_LIMIT ?? "300");
+const WS_BATCH_MS = Number(process.env.WS_BATCH_MS ?? "200");
+const BINANCE_WS_URL = process.env.BINANCE_WS_URL ?? "wss://stream.binance.com:9443/ws";
+const BINANCE_REST_URL = process.env.BINANCE_REST_URL ?? "https://api.binance.com";
+const DEFAULT_SYMBOLS = ["EURUSD", "BTCUSD"];
 
 function floorToTf(ts: number, tfMs: number) {
   return Math.floor(ts / tfMs) * tfMs;
@@ -30,10 +28,45 @@ function iso(ts: number) {
   return new Date(ts).toISOString();
 }
 
+function timeframeToBinanceInterval(tfMs: number): string {
+  const sec = Math.floor(tfMs / 1000);
+  if (sec <= 60) return "1m";
+  if (sec <= 180) return "3m";
+  if (sec <= 300) return "5m";
+  if (sec <= 900) return "15m";
+  if (sec <= 1800) return "30m";
+  if (sec <= 3600) return "1h";
+  if (sec <= 7200) return "2h";
+  if (sec <= 14400) return "4h";
+  return "1d";
+}
+
+// Маппинг app symbol -> Binance spot symbol.
+// UI продолжает жить в терминах EURUSD/BTCUSD.
+const APP_TO_BINANCE: Record<string, string> = {
+  BTCUSD: "BTCUSDT",
+  EURUSD: "EURUSDT"
+};
+
+function toBinanceSymbol(appSymbol: string): string {
+  const upper = appSymbol.toUpperCase();
+  if (APP_TO_BINANCE[upper]) return APP_TO_BINANCE[upper];
+  return upper;
+}
+
+function toAppSymbol(binanceSymbol: string): string {
+  const upper = binanceSymbol.toUpperCase();
+  for (const [app, bn] of Object.entries(APP_TO_BINANCE)) {
+    if (bn === upper) return app;
+  }
+  return upper;
+}
+
 class RealtimeService extends EventEmitter {
   private subscribed = new Set<string>();
-  private mockInterval?: NodeJS.Timeout;
-  private client: any | null = null;
+  private ws: WebSocket | null = null;
+  private reconnectTimer?: NodeJS.Timeout;
+  private isShuttingDown = false;
 
   // История свечей по символу (всегда доступна)
   private history = new Map<string, CandlePoint[]>();
@@ -41,169 +74,171 @@ class RealtimeService extends EventEmitter {
   // Буфер тиков для батчинга (для WS сообщений типа {type:"ticks", updates:[...]})
   private tickBuffer = new Map<string, Tick>();
   private flushTimer?: NodeJS.Timeout;
+  private isLoadingHistory = new Set<string>();
 
   constructor() {
     super();
-    if (INTRINIO_KEY) {
-      this.initClient();
-    } else {
-      console.warn("No INTRINIO_KEY provided. Starting mock realtime service.");
-      this.startMock();
+    // Базовые пары сразу активны, чтобы сервер стримил данные
+    // теми же символами, что и в iOS-приложении.
+    for (const sym of DEFAULT_SYMBOLS) {
+      this.subscribed.add(sym);
+      void this.ensureHistory(sym);
     }
+    this.connectWS();
   }
 
-  private async initClient() {
-    // quick DNS check: if realtime.intrinio.com doesn't resolve, skip attempting real client
-    try {
-      await dns.lookup("realtime.intrinio.com");
-    } catch (dnsErr: any) {
-      console.error(
-        "Intrinio host not resolvable, using mock service:",
-        dnsErr?.message || dnsErr
-      );
-      this.startMock();
-      return;
-    }
-    try {
-      const mod = await import("intrinio-realtime");
-      const RealtimeClient = mod.default || mod.RealtimeClient;
-      if (!RealtimeClient) throw new Error("RealtimeClient not found in intrinio-realtime module");
+  private connectWS() {
+    if (this.isShuttingDown) return;
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) return;
 
-      // Try the common accessKey constructor first: (accessKey, onTrade, onQuote, config)
+    console.log("🔌 Connecting to Binance WS...");
+    const ws = new WebSocket(BINANCE_WS_URL);
+    this.ws = ws;
+
+    ws.on("open", () => {
+      console.log("✅ Binance WS connected");
+      this.resubscribeAll();
+    });
+
+    ws.on("message", (raw: WebSocket.RawData) => {
       try {
-        this.client = new RealtimeClient(
-          INTRINIO_KEY,
-          this.handleTrade.bind(this),
-          this.handleQuote.bind(this),
-          {
-            provider: INTRINIO_PROVIDER,
-            tradesOnly: false,
-            delayed: false
-          }
-        );
-        console.log("✅ Intrinio client initialized (accessKey constructor)");
-      } catch (err1) {
-        console.warn("Intrinio accessKey constructor failed:", err1 && (err1.message || err1));
-
-        // Fallback: try options-object constructor (some versions expect an options object)
-        try {
-          this.client = new RealtimeClient({
-            username: INTRINIO_KEY,
-            password: INTRINIO_KEY,
-            accessKey: INTRINIO_KEY,
-            provider: INTRINIO_PROVIDER,
-            on_trade: this.handleTrade.bind(this),
-            on_quote: this.handleQuote.bind(this),
-            tradesOnly: false,
-            delayed: false
-          });
-          console.log("✅ Intrinio client initialized (options-object constructor)");
-        } catch (err2) {
-          console.warn("Intrinio options-object constructor failed:", err2 && (err2.message || err2));
-          throw err2 || err1;
-        }
+        const text = typeof raw === "string" ? raw : raw.toString();
+        const parsed = JSON.parse(text);
+        this.handleWSMessage(parsed);
+      } catch (err) {
+        this.emit("error", err);
       }
+    });
 
-      // re-subscribe any existing symbols
-      for (const s of this.subscribed) {
-        try { this.client.join(s); } catch {}
+    ws.on("error", (err) => {
+      console.error("❌ Binance WS error:", err);
+    });
+
+    ws.on("close", () => {
+      console.warn("⚠️ Binance WS disconnected");
+      this.ws = null;
+      if (!this.isShuttingDown) {
+        this.scheduleReconnect();
       }
-    } catch (err) {
-      console.error("Failed to init Intrinio client, falling back to mock:", err);
-      this.startMock();
+    });
+  }
+
+  private scheduleReconnect() {
+    if (this.reconnectTimer) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      this.connectWS();
+    }, 1500);
+  }
+
+  private resubscribeAll() {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const params = Array.from(this.subscribed).map((s) => `${toBinanceSymbol(s).toLowerCase()}@trade`);
+    if (params.length === 0) return;
+    this.ws.send(JSON.stringify({ method: "SUBSCRIBE", params, id: Date.now() }));
+  }
+
+  private handleWSMessage(parsed: any) {
+    // Binance subscription ack
+    if (parsed && parsed.result === null) return;
+
+    const data = parsed?.data ?? parsed;
+    if (!data) return;
+
+    // Trade payload example:
+    // { e: 'trade', s: 'BTCUSDT', p: '43000.12', T: 1712345678901, ... }
+    if (data.e === "trade" && data.s && data.p != null) {
+      const tick: Tick = {
+        symbol: toAppSymbol(String(data.s)),
+        price: Number(data.p),
+        ts: Number(data.T ?? Date.now())
+      };
+      this.ingestTickToHistory(tick);
+      this.bufferTick(tick);
     }
   }
 
   async join(symbol: string) {
-    this.subscribed.add(symbol);
-    // чтобы /history всегда был доступен сразу после подписки
-    this.ensureHistory(symbol);
-    if (this.client && typeof this.client.join === "function") {
-      try {
-        this.client.join(symbol);
-        return;
-      } catch (err) {
-        this.emit("error", err);
-      }
+    const appSymbol = symbol.toUpperCase();
+    this.subscribed.add(appSymbol);
+
+    // Подтягиваем baseline history с Binance REST.
+    await this.ensureHistory(appSymbol);
+
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const bnSymbol = toBinanceSymbol(appSymbol).toLowerCase();
+      this.ws.send(JSON.stringify({
+        method: "SUBSCRIBE",
+        params: [`${bnSymbol}@trade`],
+        id: Date.now()
+      }));
     }
   }
 
   async leave(symbol: string) {
-    this.subscribed.delete(symbol);
-    if (this.client && typeof this.client.leave === "function") {
-      try {
-        this.client.leave(symbol);
-      } catch (err) {
-        this.emit("error", err);
-      }
+    const appSymbol = symbol.toUpperCase();
+    this.subscribed.delete(appSymbol);
+
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const bnSymbol = toBinanceSymbol(appSymbol).toLowerCase();
+      this.ws.send(JSON.stringify({
+        method: "UNSUBSCRIBE",
+        params: [`${bnSymbol}@trade`],
+        id: Date.now()
+      }));
     }
   }
 
-  private handleTrade(trade: any) {
+  private async fetchHistoryFromBinance(symbol: string, limit = HISTORY_LIMIT): Promise<CandlePoint[]> {
+    const interval = timeframeToBinanceInterval(TF_MS);
+    const bnSymbol = toBinanceSymbol(symbol);
+    const url = `${BINANCE_REST_URL}/api/v3/klines?symbol=${bnSymbol}&interval=${interval}&limit=${limit}`;
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`Binance history failed for ${bnSymbol}: ${response.status}`);
+    }
+    const rows = await response.json() as Array<Array<any>>;
+    return rows.map((row) => {
+      const startTs = Number(row[0]);
+      return {
+        id: iso(startTs),
+        start: iso(startTs),
+        open: Number(row[1]),
+        high: Number(row[2]),
+        low: Number(row[3]),
+        close: Number(row[4])
+      };
+    });
+  }
+
+  private async ensureHistory(symbol: string) {
+    if (this.history.has(symbol)) return;
+    if (this.isLoadingHistory.has(symbol)) return;
+    this.isLoadingHistory.add(symbol);
     try {
-      const sym = trade && (trade.ticker || trade.symbol || trade.t);
-      const price = trade && (trade.price || trade.p || (trade.last && trade.last.price));
-      const ts = trade && (trade.timestamp || Date.now());
-      if (sym && price != null) {
-        const tick: Tick = { symbol: String(sym), price: Number(price), ts: Number(ts) };
-        this.ingestTickToHistory(tick);
-        this.bufferTick(tick);
-      }
+      const points = await this.fetchHistoryFromBinance(symbol, HISTORY_LIMIT);
+      this.history.set(symbol, points);
     } catch (err) {
       this.emit("error", err);
+      // fallback пустой истории, чтобы REST /history не падал
+      if (!this.history.has(symbol)) {
+        this.history.set(symbol, []);
+      }
+    } finally {
+      this.isLoadingHistory.delete(symbol);
     }
-  }
-
-  private handleQuote(q: any) {
-    try {
-      const sym = q && (q.ticker || q.symbol || q.s);
-      // derive price: use last price, else midpoint of bid/ask
-      let price: number | null = null;
-      if (q) {
-        if (q.last && q.last.price) price = q.last.price;
-        else if (q.price) price = q.price;
-        else if (q.p) price = q.p;
-        else if (q.best_bid && q.best_ask) price = (Number(q.best_bid) + Number(q.best_ask)) / 2;
-        else if (q.bid && q.ask) price = (Number(q.bid) + Number(q.ask)) / 2;
-      }
-      const ts = q && (q.timestamp || Date.now());
-      if (sym && price != null) {
-        const tick: Tick = { symbol: String(sym), price: Number(price), ts: Number(ts) };
-        this.ingestTickToHistory(tick);
-        this.bufferTick(tick);
-      }
-    } catch (err) {
-      this.emit("error", err);
-    }
-  }
-
-  private startMock() {
-    const mockPrice = (sym: string) => {
-      const base = sym === "BTCUSD" ? 43000 : 1.08;
-      const noise = (Math.random() - 0.5) * (sym === "BTCUSD" ? 200 : 0.002);
-      return +(base + noise).toFixed(sym === "BTCUSD" ? 2 : 5);
-    };
-
-    // Default to these symbols if none subscribed yet
-    const defaultSymbols = ["EURUSD", "BTCUSD"];
-    // Подготовим историю заранее, чтобы /history работал сразу
-    for (const s of defaultSymbols) this.ensureHistory(s);
-
-    this.mockInterval = setInterval(() => {
-      const now = Date.now();
-      const symbolsToEmit = this.subscribed.size > 0 ? Array.from(this.subscribed) : defaultSymbols;
-      for (const sym of symbolsToEmit) {
-        const tick: Tick = { symbol: sym, price: mockPrice(sym), ts: now };
-        this.ingestTickToHistory(tick);
-        this.bufferTick(tick);
-      }
-    }, 1000);
-    
-    console.log("🚀 Mock service started with default symbols:", defaultSymbols);
   }
 
   stopMock() {
-    if (this.mockInterval) clearInterval(this.mockInterval);
+    this.isShuttingDown = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+    if (this.ws) {
+      try { this.ws.close(); } catch {}
+      this.ws = null;
+    }
     if (this.flushTimer) {
       clearInterval(this.flushTimer);
       this.flushTimer = undefined;
@@ -214,49 +249,11 @@ class RealtimeService extends EventEmitter {
    * Гарантирует, что по символу уже есть история свечей.
    * Если символ новый — генерируем стартовую историю как random-walk.
    */
-  private ensureHistory(symbol: string) {
-    if (this.history.has(symbol)) return;
-
-    const now = Date.now();
-    const end = floorToTf(now, TF_MS);
-    const points: CandlePoint[] = [];
-
-    // База для разных инструментов
-    const base = symbol === "BTCUSD" ? 43000 : 1.08;
-    const noiseAmp = symbol === "BTCUSD" ? 120 : 0.0015;
-
-    // Генерим HISTORY_LIMIT свечей назад
-    let lastClose = base;
-    for (let i = HISTORY_LIMIT - 1; i >= 0; i--) {
-      const startTs = end - i * TF_MS;
-      const open = lastClose;
-      const delta = (Math.random() - 0.5) * noiseAmp;
-      const close = +(open + delta);
-      const high = +Math.max(open, close) + Math.abs((Math.random() - 0.5) * noiseAmp * 0.6);
-      const low = +Math.min(open, close) - Math.abs((Math.random() - 0.5) * noiseAmp * 0.6);
-
-      const startISO = iso(startTs);
-      points.push({
-        id: startISO,
-        start: startISO,
-        open: +open.toFixed(symbol === "BTCUSD" ? 2 : 5),
-        high: +high.toFixed(symbol === "BTCUSD" ? 2 : 5),
-        low: +low.toFixed(symbol === "BTCUSD" ? 2 : 5),
-        close: +close.toFixed(symbol === "BTCUSD" ? 2 : 5)
-      });
-
-      lastClose = close;
-    }
-
-    this.history.set(symbol, points);
-  }
-
-  /**
-   * Обновляет in-memory свечи на основе тика.
-   */
   private ingestTickToHistory(tick: Tick) {
-    this.ensureHistory(tick.symbol);
-    const arr = this.history.get(tick.symbol)!;
+    const arr = this.history.get(tick.symbol) ?? [];
+    if (!this.history.has(tick.symbol)) {
+      this.history.set(tick.symbol, arr);
+    }
 
     const bucketStart = floorToTf(tick.ts, TF_MS);
     const bucketISO = iso(bucketStart);
@@ -296,8 +293,7 @@ class RealtimeService extends EventEmitter {
   private bufferTick(tick: Tick) {
     this.tickBuffer.set(tick.symbol, tick);
     if (!this.flushTimer) {
-      const flushEveryMs = Number(process.env.WS_BATCH_MS ?? "200");
-      this.flushTimer = setInterval(() => this.flushTicks(), flushEveryMs);
+      this.flushTimer = setInterval(() => this.flushTicks(), WS_BATCH_MS);
     }
   }
 
@@ -319,8 +315,9 @@ class RealtimeService extends EventEmitter {
    * Возвращает историю свечей для REST /history.
    */
   public getHistory(symbol: string, limit = HISTORY_LIMIT): CandlePoint[] {
-    this.ensureHistory(symbol);
-    const arr = this.history.get(symbol) ?? [];
+    const appSymbol = symbol.toUpperCase();
+    void this.ensureHistory(appSymbol);
+    const arr = this.history.get(appSymbol) ?? [];
     return arr.slice(Math.max(0, arr.length - limit));
   }
 }

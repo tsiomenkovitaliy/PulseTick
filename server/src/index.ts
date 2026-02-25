@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import Redis from "ioredis";
 
 type User = { id: string; username: string };
+type TickUpdate = Tick & { open: number; high: number; low: number; close: number };
 
 const app = Fastify({ logger: true });
 
@@ -289,72 +290,89 @@ wss.on("connection", (ws, request) => {
   send(ws, { type: "hello", userId: state.userId, symbols: Array.from(state.symbols) });
 });
 
-// Broadcast ticks from RealtimeService to subscribed clients
-RealtimeService.on("tick", (tick: { symbol: string; price: number; ts: number }) => {
-  // store in history
-  const arr = history.get(tick.symbol) ?? [];
-  arr.push(tick as Tick);
-  if (arr.length > MAX_HISTORY) arr.shift();
-  history.set(tick.symbol, arr);
-  console.log("📊 Tick received:", tick, "History size:", arr.length);
+// Broadcast ticks from RealtimeService to subscribed clients (batched per flush)
+RealtimeService.on("ticks", (batch: Tick[]) => {
+  if (!batch || batch.length === 0) return;
 
-  // --- Candle aggregation ---
-  try {
-    const bucketStart = Math.floor(tick.ts / CANDLE_BUCKET_MS) * CANDLE_BUCKET_MS;
-    const existing = currentCandle.get(tick.symbol);
-    if (!existing || existing.startMs !== bucketStart) {
-      // finalize previous candle if exists
-      if (existing) {
-        const candle: Candle = {
-          id: new Date(existing.startMs).toISOString(),
-          start: new Date(existing.startMs).toISOString(),
-          open: existing.open,
-          high: existing.high,
-          low: existing.low,
-          close: existing.close
-        };
-        const ch = candlesHistory.get(tick.symbol) ?? [];
-        ch.push(candle);
-        if (ch.length > MAX_HISTORY) ch.shift();
-        candlesHistory.set(tick.symbol, ch);
-        console.log("🕯️ Candle created:", candle, "Candles history size:", ch.length);
+  const updatesByClient: Map<any, Array<TickUpdate>> = new Map();
 
-        // broadcast candle to clients subscribed to the symbol
-        for (const c of clients) {
-          if (c.state.symbols.has(tick.symbol)) {
-            try { c.ws.send(JSON.stringify({ type: "candle", candle })); } catch {}
+  for (const tick of batch) {
+    // store in per-symbol history
+    const arr = history.get(tick.symbol) ?? [];
+    arr.push(tick);
+    if (arr.length > MAX_HISTORY) arr.shift();
+    history.set(tick.symbol, arr);
+
+    // --- Candle aggregation ---
+    try {
+      const bucketStart = Math.floor(tick.ts / CANDLE_BUCKET_MS) * CANDLE_BUCKET_MS;
+      const existing = currentCandle.get(tick.symbol);
+      if (!existing || existing.startMs !== bucketStart) {
+        // finalize previous candle if exists
+        if (existing) {
+          const candle: Candle = {
+            id: new Date(existing.startMs).toISOString(),
+            start: new Date(existing.startMs).toISOString(),
+            open: existing.open,
+            high: existing.high,
+            low: existing.low,
+            close: existing.close
+          };
+          const ch = candlesHistory.get(tick.symbol) ?? [];
+          ch.push(candle);
+          if (ch.length > MAX_HISTORY) ch.shift();
+          candlesHistory.set(tick.symbol, ch);
+          console.log("🕯️ Candle created:", candle, "Candles history size:", ch.length);
+
+          // broadcast candle to clients subscribed to the symbol
+          for (const c of clients) {
+            if (c.state.symbols.has(tick.symbol)) {
+              try { c.ws.send(JSON.stringify({ type: "candle", candle })); } catch {}
+            }
           }
         }
+
+        // start new candle with this tick price
+        currentCandle.set(tick.symbol, {
+          startMs: bucketStart,
+          open: tick.price,
+          high: tick.price,
+          low: tick.price,
+          close: tick.price
+        });
+      } else {
+        // update current candle
+        existing.high = Math.max(existing.high, tick.price);
+        existing.low = Math.min(existing.low, tick.price);
+        existing.close = tick.price;
+        currentCandle.set(tick.symbol, existing);
       }
-
-      // start new candle with this tick price
-      currentCandle.set(tick.symbol, {
-        startMs: bucketStart,
-        open: tick.price,
-        high: tick.price,
-        low: tick.price,
-        close: tick.price
-      });
-    } else {
-      // update current candle
-      existing.high = Math.max(existing.high, tick.price);
-      existing.low = Math.min(existing.low, tick.price);
-      existing.close = tick.price;
-      currentCandle.set(tick.symbol, existing);
+    } catch {
+      // ignore candle errors
     }
-  } catch (err) {
-    // ignore candle errors
-  }
 
-  // broadcast
-  const updatesByClient: Map<any, Array<any>> = new Map();
-  for (const c of clients) {
-    if (c.state.symbols.has(tick.symbol)) {
-      if (!updatesByClient.has(c.ws)) updatesByClient.set(c.ws, []);
-      updatesByClient.get(c.ws)!.push(tick);
+    const current = currentCandle.get(tick.symbol);
+    const withOhlc: TickUpdate = {
+      ...tick,
+      open: current?.open ?? tick.price,
+      high: current?.high ?? tick.price,
+      low: current?.low ?? tick.price,
+      close: current?.close ?? tick.price
+    };
+    console.log("📊 Tick+OHLC:", withOhlc, "History size:", arr.length);
+
+    // group updates per client
+    for (const c of clients) {
+      if (c.state.symbols.has(tick.symbol)) {
+        if (!updatesByClient.has(c.ws)) updatesByClient.set(c.ws, []);
+        updatesByClient.get(c.ws)!.push(withOhlc);
+      }
     }
   }
+
+  // send a single ticks message per client, containing updates по нескольким символам
   for (const [ws, updates] of updatesByClient) {
+    if (updates.length === 0) continue;
     try { ws.send(JSON.stringify({ type: "ticks", updates })); } catch {}
   }
 });

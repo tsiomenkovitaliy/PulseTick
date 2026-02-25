@@ -11,7 +11,7 @@
     "@fastify/jwt": "^7.0.1",
     "dotenv": "^17.2.3",
     "fastify": "^4.28.1",
-    "intrinio-realtime": "^1.0.1",
+    "intrinio-realtime": "^5.7.0",
     "ioredis": "^5.3.6",
     "uuid": "^10.0.0",
     "ws": "^8.18.0"

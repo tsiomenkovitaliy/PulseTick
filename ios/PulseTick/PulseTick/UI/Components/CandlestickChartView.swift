@@ -15,6 +15,9 @@ import Domain
 /// Для этого используем X как *индекс свечи* (дискретная ось), а не Date напрямую.
 struct CandlestickChartView: View {
     let candles: [Candle]
+    /// Вызывается, когда пользователь доскроллил к левому краю (старые данные) —
+    /// можно дозагрузить историю (infinite scroll).
+    var onReachStart: (() -> Void)? = nil
 
     /// Сколько свечей показывать в видимом окне.
     /// Меняй (или привяжи к жесту zoom), чтобы получить «зум».
@@ -124,8 +127,12 @@ struct CandlestickChartView: View {
                 scrollX = 0
             }
         }
-        .onChange(of: candles) { _, _ in
-            print("🎨 Chart re-render, candles: \(candles.count)")
+        .onChange(of: scrollX) { old, new in
+            // Если пользователь приблизился к левому краю — триггерим дозагрузку истории.
+            guard old != new else { return }
+            if new <= 1, let onReachStart {
+                onReachStart()
+            }
         }
     }
 

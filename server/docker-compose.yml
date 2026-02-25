@@ -14,8 +14,9 @@ services:
 
 app:
     environment:
-      - INTRINIO_ACCESS_KEY=Ojg1NTVjNWI0NjkyMjUxOTJiYTFkOTY2ZWI2Y2VmOWJm
-      - INTRINIO_PROVIDER=iex
+      - INTRINIO_USERNAME=Vetal Tsiomenko
+      - INTRINIO_ACCESS_KEY=OjEzYzQwZGM4ZDFkZGY0MjJjOGE5NTNjNWMzMjc5MDEy
+      - INTRINIO_PROVIDER=IEX
 
 volumes:
   redisdata:
