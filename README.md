@@ -7,7 +7,7 @@ iOS-приложение для обучения трейдингу крипто
 
 ---
 
-## Highlights (что важно как Senior)
+## Highlights
 - **Real-time WebSocket feed** с подписками/отписками на инструменты
 - **REST snapshot + WS deltas** (история графика + живые обновления)
 - **Reconnect & resubscribe** (устойчивость к потере сети)
@@ -158,3 +158,4 @@ Backend нужен только для локальной проверки real-
 ## Author
 Vitalii Tsiomenko  
 GitHub: https://github.com/tsiomenkovitaliy
+
